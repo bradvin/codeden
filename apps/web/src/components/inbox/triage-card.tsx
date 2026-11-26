@@ -1,12 +1,14 @@
-import type { InboxItem, TriageDecisionResponse } from "@codeden/contracts";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import type { ConflictRecord, InboxItem, TriageDecisionResponse } from "@codeden/contracts";
+import { useMutation } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { Check, CircleDot, ExternalLink, Filter, X } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
+import { ConflictCard } from "@/components/project/conflict-card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useClient } from "@/lib/api";
+import { localConflict } from "@/lib/new-session";
 import { platform } from "@/lib/platform";
 
 /** "Should I take this on? #12 Fix the login" -> the issue title part. */
@@ -21,10 +23,10 @@ function questionOf(item: InboxItem): string {
  */
 export function TriageCard({ item }: { item: InboxItem }) {
   const client = useClient();
-  const queryClient = useQueryClient();
   const navigate = useNavigate();
   const [declining, setDeclining] = useState(false);
   const [reason, setReason] = useState("");
+  const [conflict, setConflict] = useState<ConflictRecord | null>(null);
   const open = item.status === "open";
   const fail = (e: Error) =>
     toast.error("Couldn't record the decision", { description: e.message });
@@ -32,10 +34,9 @@ export function TriageCard({ item }: { item: InboxItem }) {
   const onAccepted = (res: TriageDecisionResponse) => {
     const start = res.start;
     if (start?.status === "conflict") {
-      void queryClient.invalidateQueries({ queryKey: ["conflicts"] });
-      toast.warning("Matching work is already running", {
-        description: "Decide on the conflict card in your inbox.",
-      });
+      setConflict(
+        localConflict({ projectId: item.projectId, input: { text: questionOf(item) } }, start),
+      );
       return;
     }
     const sessionId = start && "sessionId" in start ? start.sessionId : null;
@@ -105,6 +106,25 @@ export function TriageCard({ item }: { item: InboxItem }) {
           <p className="text-2xs text-muted-foreground">
             {item.status === "resolved" ? "Accepted" : "Declined"}
           </p>
+        ) : conflict ? (
+          <div className="space-y-1">
+            <ConflictCard
+              conflict={conflict}
+              decideWith={async (decision) => {
+                const { start } = await client.automations.acceptTriage(item.id, {
+                  conflict: decision,
+                });
+                if (!start || start.status === "conflict") {
+                  throw new Error("Couldn't settle the triage decision");
+                }
+                return start;
+              }}
+              onResolved={() => setConflict(null)}
+            />
+            <Button size="xs" variant="ghost" onClick={() => setConflict(null)}>
+              Back
+            </Button>
+          </div>
         ) : declining ? (
           <div className="flex items-center gap-2">
             <Input

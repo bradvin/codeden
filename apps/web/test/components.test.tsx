@@ -1,7 +1,8 @@
-import type { ItemOf, UserQuestion } from "@codeden/contracts";
+import type { InboxItem, ItemOf, UserQuestion } from "@codeden/contracts";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { TriageCard } from "@/components/inbox/triage-card";
 import { ConflictCard } from "@/components/project/conflict-card";
 import { ApprovalCard } from "@/components/thread/cards/approval-card";
 import { QuestionCard } from "@/components/thread/cards/question-card";
@@ -622,5 +623,51 @@ describe("ConflictCard", () => {
     fireEvent.click(screen.getByRole("button", { name: /Force/ }));
     const start = screen.getByRole("button", { name: "Start anyway" }) as HTMLButtonElement;
     expect(start.disabled).toBe(true);
+  });
+});
+
+describe("TriageCard", () => {
+  it("shows matching work and lets the user skip starting a duplicate", async () => {
+    const client = createMockClient();
+    const work = conflicts[0]?.existing[0];
+    if (!work) throw new Error("fixture missing");
+    const existing = { ...work, workKey: "issue:16" };
+    const item: InboxItem = {
+      id: "triage:p-storefront:16",
+      kind: "triage",
+      status: "open",
+      priority: "normal",
+      notify: "automation",
+      title: "Should I take this on? #16 Fix login",
+      body: "Ready for work.",
+      projectId: "p-storefront",
+      sessionId: null,
+      threadId: null,
+      itemId: null,
+      requestId: null,
+      issue: { number: 16, url: "https://github.com/acme/storefront/issues/16" },
+      pr: null,
+      automationRunId: null,
+      createdAt: "2026-11-23T10:00:00.000Z",
+      updatedAt: "2026-11-23T10:00:00.000Z",
+      resolvedAt: null,
+      resolution: null,
+    };
+    const accept = vi
+      .spyOn(client.automations, "acceptTriage")
+      .mockResolvedValueOnce({ item, start: { status: "conflict", existing: [existing] } })
+      .mockResolvedValueOnce({
+        item: { ...item, status: "resolved" },
+        start: { status: "skipped" },
+      });
+    renderWithClient(<TriageCard item={item} />, client, { withRouter: true });
+
+    fireEvent.click(await screen.findByRole("button", { name: "Take it on" }));
+    const skip = await screen.findByRole("button", { name: "Skip" });
+    expect(screen.getByText(existing.purpose)).toBeTruthy();
+    fireEvent.click(skip);
+    await waitFor(() =>
+      expect(accept).toHaveBeenNthCalledWith(2, item.id, { conflict: { resolution: "skip" } }),
+    );
   });
 });

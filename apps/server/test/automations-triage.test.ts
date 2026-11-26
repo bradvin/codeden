@@ -160,6 +160,24 @@ describe("issue triage (§10)", () => {
     });
   });
 
+  it("honors Skip even if the matching session has finished", async () => {
+    const asked = await report({ issueNumber: 49, decision: "ready", summary: "Already handled." });
+    expect(asked.status).toBe("inbox");
+    const itemId = `triage:${GH}:49`;
+    const accepted = TriageDecisionResponse.parse(
+      (
+        await h.api("POST", `/automations/triage/${itemId}/accept`, {
+          conflict: { resolution: "skip" },
+        })
+      ).body,
+    );
+    expect(accepted).toMatchObject({
+      item: { status: "resolved" },
+      start: { status: "skipped" },
+    });
+    expect(h.server.services.inbox.get(itemId).status).toBe("resolved");
+  });
+
   it("records other decisions, declines, and auto-starts when the policy allows", async () => {
     expect(await report({ issueNumber: 43, decision: "needs_info", summary: "No repro." })).toEqual(
       {

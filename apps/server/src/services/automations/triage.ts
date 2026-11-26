@@ -160,20 +160,28 @@ export class TriageService {
     return { status: "inbox", inboxItemId: id };
   }
 
-  /** Accept a triage decision: start a session for the issue and close the item. */
+  /** Accept a triage decision: settle the start and close the item. */
   async accept(itemId: string, req: TriageDecisionRequest): Promise<TriageDecisionResponse> {
     const item = this.openItem(itemId);
     const project = this.deps.projects.get(item.projectId ?? "");
     if (!item.issue) throw badRequest("The decision has no issue", "no_issue");
     const policy = this.sessionPolicy(this.deps.triageAutomation(project.id), project);
-    const start = await this.startForIssue(
-      project,
-      item.issue,
-      item.body ?? "",
-      { ...policy, provider: req.provider ?? policy.provider, model: req.model ?? policy.model },
-      { kind: "user" },
-      req.conflict,
-    );
+    // Skip still means no new session if the matching work finished after the card was shown.
+    const start: StartSessionResponse =
+      req.conflict?.resolution === "skip"
+        ? { status: "skipped" }
+        : await this.startForIssue(
+            project,
+            item.issue,
+            item.body ?? "",
+            {
+              ...policy,
+              provider: req.provider ?? policy.provider,
+              model: req.model ?? policy.model,
+            },
+            { kind: "user" },
+            req.conflict,
+          );
     if (start.status === "conflict") return { item, start };
     const closed = this.deps.inbox.close(item, "resolved", {
       decision: "accept",
