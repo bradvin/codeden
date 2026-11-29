@@ -24,6 +24,7 @@ import { factoryKeys, modeErrorText, useFactoryStatus, useVision } from "@/lib/f
 import { cn } from "@/lib/utils";
 import { hasBudget, LimitsEditor, type TuningDraft, tuningDraft } from "./limits-editor";
 import { MODE_LABEL, MODES } from "./meta";
+import { splitProblems, withCleanSplit } from "./split-tuning-checks";
 
 export function ExperimentalBadge({ className }: { className?: string }) {
   return (
@@ -93,14 +94,16 @@ export function AutonomyDialog({
   const github = project.kind === "github";
   const visionOk = vision.data?.exists ?? false;
   const budgetOk = hasBudget(limits);
-  const ready = !factory || (github && visionOk && budgetOk);
+  // Feature planning and builder rules that the server would refuse (an empty label, say).
+  const tuningProblems = factory && tuning ? splitProblems(tuning).count : 0;
+  const ready = !factory || (github && visionOk && budgetOk && tuningProblems === 0);
   const same = mode === project.autonomyMode;
 
   const save = useMutation({
     mutationFn: () =>
       client.factory.setMode(project.id, {
         mode,
-        ...(factory ? { limits, ...(tuning ? { tuning } : {}) } : {}),
+        ...(factory ? { limits, ...(tuning ? { tuning: withCleanSplit(tuning) } : {}) } : {}),
       }),
     onSuccess: (res) => {
       toast.success(
@@ -210,7 +213,16 @@ export function AutonomyDialog({
             open pull requests stay open for you.
           </p>
         )}
-        <DialogFooter>
+        <DialogFooter className="items-center">
+          {tuningProblems > 0 && (
+            <p className="mr-auto text-2xs text-status-failed" data-testid="tuning-problems">
+              Fix{" "}
+              {tuningProblems === 1
+                ? "the highlighted rule"
+                : `${tuningProblems} highlighted rules`}{" "}
+              before saving.
+            </p>
+          )}
           <Button variant="ghost" onClick={() => onOpenChange(false)}>
             Cancel
           </Button>

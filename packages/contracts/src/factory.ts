@@ -30,6 +30,31 @@ export const AutonomyMode = z.preprocess(
 );
 export type AutonomyMode = z.infer<typeof AutonomyMode>;
 
+/**
+ * Where a work item is in its life (the pipeline step is derived from it, see `pipelineStep`):
+ * - `candidate`: received, waiting to be classified (Identify type)
+ * - `ignored`: an issue by an untrusted author; nothing runs until someone lets it in
+ * - `backlog`: classified, waiting for a free agent
+ * - `building` (reproduce or analyze, then implement), `verifying` (merge checks, the review,
+ *   then ready to merge), `watching` (merged automatically, main CI watched)
+ * - `merged` (done), `reverted`, `rejected` (not reproduced, declined, closed), `failed`
+ *   (merge checks), `escalated` (touches a protected area: yours to merge)
+ */
+export const FactoryItemStage = z.enum([
+  "candidate",
+  "ignored",
+  "backlog",
+  "building",
+  "verifying",
+  "watching",
+  "merged",
+  "reverted",
+  "rejected",
+  "failed",
+  "escalated",
+]);
+export type FactoryItemStage = z.infer<typeof FactoryItemStage>;
+
 /** Default location of a project's vision file, relative to the repo root. */
 export const DEFAULT_VISION_PATH = ".codeden/VISION.md";
 

@@ -22,6 +22,7 @@ export class FakeGithub {
   readonly owner = OWNER;
   readonly repo = REPO;
   issues = new Map<number, FakeIssue>();
+  subIssueParents = new Map<number, number>();
   requests: FakeRequest[] = [];
   validTokens = new Set(["tok-1"]);
   /** The account each token signs in as (`/user`, GraphQL `viewer`); default `octo`. */
@@ -156,13 +157,22 @@ export class FakeGithub {
     if (method === "GET" && rest === "/issues") {
       const state = query.get("state") ?? "open";
       const since = query.get("since");
+      const creator = query.get("creator");
       let list = [...this.issues.values()].filter((i) => state === "all" || i.state === state);
       if (since) list = list.filter((i) => i.updatedAt >= since);
+      if (creator) list = list.filter((i) => i.author === creator);
       list.sort(
         (a, b2) =>
           (query.get("direction") === "asc" ? 1 : -1) * a.updatedAt.localeCompare(b2.updatedAt),
       );
-      return ok(list.slice(0, Number(query.get("per_page") ?? 30)).map((i) => this.restIssue(i)));
+      const perPage = Number(query.get("per_page") ?? 30);
+      const page = Number(query.get("page") ?? 1);
+      const end = page * perPage;
+      const data = list.slice(end - perPage, end).map((i) => this.restIssue(i));
+      if (end >= list.length) return ok(data);
+      const next = new URL(`https://api.github.test${path}?${query}`);
+      next.searchParams.set("page", String(page + 1));
+      return { ...ok(data), headers: { link: `<${next.href}>; rel="next"` } };
     }
     if (method === "POST" && rest === "/issues") {
       const issue = this.addIssue({
@@ -185,6 +195,19 @@ export class FakeGithub {
         });
       }
       return ok(this.restIssue(issue));
+    }
+    m = rest.match(/^\/issues\/(\d+)\/parent$/);
+    if (method === "GET" && m) {
+      const parent = this.issues.get(this.subIssueParents.get(Number(m[1])) ?? -1);
+      return parent ? ok(this.restIssue(parent)) : notFound;
+    }
+    m = rest.match(/^\/issues\/(\d+)\/sub_issues$/);
+    if (method === "POST" && m) {
+      const parent = this.issues.get(Number(m[1]));
+      const child = this.issues.get(Number(b.sub_issue_id) - 100_000);
+      if (!parent || !child) return notFound;
+      this.subIssueParents.set(child.number, parent.number);
+      return ok(this.restIssue(child), 201);
     }
     m = rest.match(/^\/issues\/(\d+)\/comments$/);
     if (m) {
@@ -301,10 +324,12 @@ export class FakeGithub {
 
   private restIssue(i: FakeIssue) {
     return {
+      id: i.number + 100_000,
       number: i.number,
       title: i.title,
       state: i.state,
       html_url: `https://github.com/${OWNER}/${REPO}/${i.pr ? "pull" : "issues"}/${i.number}`,
+      repository_url: `https://api.github.test/repos/${OWNER}/${REPO}`,
       labels: i.labels.map((name) => ({ name })),
       user: { login: i.author },
       body: i.body,

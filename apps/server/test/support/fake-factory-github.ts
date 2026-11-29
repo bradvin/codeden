@@ -15,6 +15,8 @@ import type {
   MainSince,
   PrEvidence,
 } from "../../src/services/factory/github-port";
+import type { SplitIssueLookup } from "../../src/services/factory/github-port-splits";
+import { matchesSplitChild } from "../../src/services/factory/split-markers";
 
 /** Main's head before anything merged. */
 const MAIN_START = "main0000000";
@@ -38,6 +40,7 @@ export interface FakePr extends FactoryPr {
  */
 export class FakeFactoryGithub implements FactoryGithub {
   issues: GithubIssue[] = [];
+  splitParents = new Map<number, number>();
   prs = new Map<number, FakePr>();
   /**
    * Comments on issues and PRs (one numbering, as on GitHub). Without an `author` it is
@@ -122,6 +125,15 @@ export class FakeFactoryGithub implements FactoryGithub {
     };
   }
 
+  /** Live labels may change before the fake projection catches up. */
+  issueLabelOverrides = new Map<number, string[]>();
+
+  async issueLabels(projectId: string, number: number): Promise<string[]> {
+    const issue = this.issue(projectId, number);
+    if (!issue) throw new Error("Issue unavailable");
+    return this.issueLabelOverrides.get(number) ?? issue.labels;
+  }
+
   /** When false, `commenters` fails (GitHub can't be read). */
   commentsReadable = true;
   /** `commenters` calls, in order. */
@@ -204,7 +216,7 @@ export class FakeFactoryGithub implements FactoryGithub {
       state: "open",
       url,
       labels: req.labels,
-      author: "codeden",
+      author: this.viewer,
       body: req.body,
       comments: 0,
       createdAt: now,
@@ -213,6 +225,42 @@ export class FakeFactoryGithub implements FactoryGithub {
       sessionIds: [],
     });
     return { number, url, title: req.title };
+  }
+
+  async findSplitChild(
+    projectId: string,
+    lookup: SplitIssueLookup,
+  ): Promise<GitHubIssueRef | null> {
+    const found = this.issues.filter(
+      (issue) =>
+        issue.projectId === projectId &&
+        issue.number > lookup.parent &&
+        issue.author?.toLowerCase() === lookup.author.toLowerCase() &&
+        matchesSplitChild(issue.body, lookup.marker),
+    );
+    if (found.length > 1) throw new Error("Multiple GitHub issues match this split child");
+    const issue = found[0];
+    return issue ? { number: issue.number, url: issue.url, title: issue.title } : null;
+  }
+
+  async linkSplitChild(_projectId: string, parent: number, child: number, canWrite: () => boolean) {
+    if (!canWrite()) return false;
+    const existing = this.splitParents.get(child);
+    if (existing !== undefined && existing !== parent) {
+      throw new Error(`Child issue #${child} already belongs to parent #${existing}`);
+    }
+    this.splitParents.set(child, parent);
+    return true;
+  }
+
+  async completeSplitParent(
+    _projectId: string,
+    number: number,
+    canWrite: () => boolean,
+  ): Promise<boolean> {
+    if (!canWrite()) return false;
+    this.closeIssue(number);
+    return true;
   }
 
   async labelIssue(_projectId: string, number: number, labels: string[]): Promise<void> {

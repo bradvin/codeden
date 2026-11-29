@@ -51,6 +51,23 @@ describe("what factory work needs from a person (#265)", () => {
       expect(factoryNeed(item({ stage }), at)).toBeNull();
   });
 
+  it("shows split decisions only while a feature is queued for a person", () => {
+    const at = { now: NOW, ownsOpenPr: false };
+    const backlog = item({ stage: "backlog" });
+    expect(factoryNeed({ ...backlog, split: { state: "pending" } }, at)).toBe("review_split");
+    expect(factoryNeed({ ...backlog, split: { state: "failed" } }, at)).toBe("retry_split");
+    for (const state of ["whole", "approved", "tracking", "completed"] as const) {
+      expect(factoryNeed({ ...backlog, split: { state } }, at)).toBeNull();
+    }
+    expect(factoryNeed(item({ stage: "rejected", split: { state: "pending" } }), at)).toBeNull();
+    expect(factoryNeedLabel("review_split", { attempts: 0, prNumber: null })).toBe(
+      "Review the proposed split",
+    );
+    expect(factoryNeedLabel("retry_split", { attempts: 0, prNumber: null })).toBe(
+      "Feature planning failed: retry or keep it whole",
+    );
+  });
+
   it("says what is needed in a few words", () => {
     expect(factoryNeedLabel("merge", { attempts: 0, prNumber: 12 })).toBe(
       "Review and merge PR #12",

@@ -23,6 +23,7 @@ import { ownershipAfterRetry } from "./rebuild";
 import { approveRecheck, recheckOf, recheckSentFor, withoutRecheck } from "./recheck";
 import { resumeReview } from "./rereview";
 import { environmentBlocked, environmentOnly, withoutStrikes } from "./review-environment";
+import { needsFeaturePlan, SPLIT_TYPE_DEFERRED } from "./split-planning";
 
 /**
  * Decisions on work items (§10.1): letting an untrusted issue in, correcting a type, retrying
@@ -49,6 +50,14 @@ function chosen(
   return { type, confidence: "high", rationale, by, at: ctx.now().toISOString() };
 }
 
+/** A parent awaiting planning gets its pipeline announcement only if it stays whole. */
+function deferSplitAnnouncement(ctx: FactoryContext, item: FactoryItem): FactoryItem {
+  const tuning = ctx.store.loopOrNew(item.projectId, ctx.now()).tuning;
+  return needsFeaturePlan(item, tuning)
+    ? { ...item, nudges: { ...item.nudges, [SPLIT_TYPE_DEFERRED]: ctx.now().toISOString() } }
+    : item;
+}
+
 /**
  * Let an ignored issue from an untrusted author in. It is classified (or takes the type given)
  * and runs through its pipeline like any other, but it is never merged automatically: a person
@@ -68,18 +77,21 @@ export async function admit(
   const classification = req.type
     ? chosen(ctx, req.type, by, `Type chosen by ${who} when letting it in`)
     : null;
-  const admitted = ctx.store.updateItem(item.id, (i) => ({
-    ...i,
-    stage: classification ? "backlog" : "candidate",
-    trust: "admitted",
-    admittedBy: by,
-    type: classification?.type ?? i.type,
-    classification: classification ?? i.classification,
-    reason: null,
-    note: `Let in by ${who}; a person merges it`,
-    finishedAt: null,
-  }));
-  if (classification) await announceType(ctx, projectId, admitted, classification);
+  const admitted = ctx.store.updateItem(item.id, (i) =>
+    deferSplitAnnouncement(ctx, {
+      ...i,
+      stage: classification ? "backlog" : "candidate",
+      trust: "admitted",
+      admittedBy: by,
+      type: classification?.type ?? i.type,
+      classification: classification ?? i.classification,
+      reason: null,
+      note: `Let in by ${who}; a person merges it`,
+      finishedAt: null,
+    }),
+  );
+  if (classification && !admitted.nudges[SPLIT_TYPE_DEFERRED])
+    await announceType(ctx, projectId, admitted, classification);
   return admitted;
 }
 
@@ -97,18 +109,27 @@ export async function setType(
   if (item.trust === "untrusted") {
     throw conflict("Let the issue in first", "untrusted");
   }
+  if (item.split?.state === "approved" || item.split?.state === "tracking") {
+    throw conflict("This feature already has an approved split.", "split_in_progress");
+  }
   const who = by === "user" ? "you" : "the PM";
   const classification = chosen(ctx, req.type, by, req.reason ?? `Set by ${who}`);
-  const updated = ctx.store.updateItem(item.id, (i) => ({
-    ...i,
-    stage: "backlog",
-    type: req.type,
-    classification,
-    investigation: null,
-    specApproval: null,
-    note: null,
-  }));
-  if (item.type !== req.type) await announceType(ctx, projectId, updated, classification);
+  const updated = ctx.store.updateItem(item.id, (i) => {
+    const { [SPLIT_TYPE_DEFERRED]: _deferred, ...nudges } = i.nudges;
+    const classified: FactoryItem = {
+      ...i,
+      stage: "backlog",
+      type: req.type,
+      classification,
+      investigation: null,
+      specApproval: null,
+      ...(req.type !== "feature" ? { split: null, nudges } : {}),
+      note: req.type === i.type && i.split ? i.note : null,
+    };
+    return item.type !== req.type ? deferSplitAnnouncement(ctx, classified) : classified;
+  });
+  if (item.type !== req.type && !updated.nudges[SPLIT_TYPE_DEFERRED])
+    await announceType(ctx, projectId, updated, classification);
   return updated;
 }
 

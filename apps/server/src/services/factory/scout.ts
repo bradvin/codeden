@@ -34,6 +34,7 @@ import {
 import { keepScoutReports } from "./scout-merge";
 import { isBusy } from "./sessions";
 import { busySlots, claimSlot, SCOUT_SLOT } from "./slots";
+import { blocksSplitParent, splitChildBlocker } from "./split-work";
 import { ACTIVE_STAGES, WAITING_STAGES } from "./store";
 import { wipOf, wipText } from "./wip";
 
@@ -119,7 +120,9 @@ export async function advanceScout(
   // Parked items (`hold.ts`) can't run, so they don't fill the queue the scout keeps up.
   const waiting = ctx.store
     .items(project.id, WAITING_STAGES)
-    .filter((i) => !itemHeld(ctx, i)).length;
+    .filter(
+      (i) => !itemHeld(ctx, i) && !blocksSplitParent(i, loop) && !splitChildBlocker(ctx, i),
+    ).length;
   if (!scoutDue(loop, waiting, now.getTime())) return loop;
   // At the work-in-progress limit the factory finishes open work before it finds more.
   if (wipOf(ctx, project, loop).holding) return loop;

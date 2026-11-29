@@ -1,6 +1,13 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { ExternalLink, FileCheck, MessageCircleQuestion, RotateCcw, X } from "lucide-react";
+import {
+  ExternalLink,
+  FileCheck,
+  GitFork,
+  MessageCircleQuestion,
+  RotateCcw,
+  X,
+} from "lucide-react";
 import { toast } from "sonner";
 import { useRetryItem } from "@/components/factory/use-retry-item";
 import { Button } from "@/components/ui/button";
@@ -14,7 +21,7 @@ import { ViewCardButton } from "./view-card";
 /**
  * What a "Needs you" card asks of a person, and the buttons that do it in place: open the pull
  * request to review and merge it, retry or dismiss stopped work, open the agent's session to
- * answer it, or open the item to approve its spec.
+ * answer it, or open the item to approve its spec or decide on its proposed split.
  */
 export function NeedActions({
   card,
@@ -91,6 +98,21 @@ export function NeedActions({
             aria-label={`Review the spec of ${name}`}
           >
             <FileCheck /> Review spec
+          </Link>
+        </Button>
+      )}
+      {(need.kind === "review_split" || need.kind === "retry_split") && (
+        <Button size="xs" variant="outline" asChild>
+          <Link
+            to="/projects/$projectId/factory/$itemId"
+            params={{ projectId, itemId: card.item.id }}
+            aria-label={
+              need.kind === "review_split"
+                ? `Review the proposed split of ${name}`
+                : `Decide on the failed plan of ${name}`
+            }
+          >
+            <GitFork /> {need.kind === "review_split" ? "Review split" : "Decide"}
           </Link>
         </Button>
       )}

@@ -177,7 +177,8 @@ export function AgentPicker({
   );
 }
 
-function ProviderSelect({
+/** A provider picker with each provider's availability, and what happens while it can't run. */
+export function ProviderSelect({
   id,
   label,
   providers,
@@ -238,37 +239,45 @@ function ProviderSelect({
   );
 }
 
-function ModelSelect({
+/** The chosen provider's models; a model it no longer offers stays listed as it was saved. */
+export function ModelSelect({
   id,
   label,
   provider,
   value,
+  emptyLabel = "Provider default",
+  help,
   onChange,
 }: {
   id: string;
   label: string;
   provider: ProviderInfo | undefined;
   value: string | null;
+  /** The empty option, once a provider is chosen ("Provider default"). */
+  emptyLabel?: string;
+  help?: ReactNode;
   onChange: (model: string | null) => void;
 }) {
   const models = provider?.models ?? [];
-  const known = value === null || models.some((m) => m.id === value);
+  // A saved concrete id (claude-opus-5-5) shows as the alias entry that covers it (opus).
+  const match = models.find((m) => m.id === value || m.resolvedId === value);
+  const known = value === null || match !== undefined;
   return (
-    <Field label={label} htmlFor={id}>
+    <Field label={label} htmlFor={id} help={help}>
       <select
         id={id}
         className={SELECT}
-        value={value ?? ""}
+        value={match?.id ?? value ?? ""}
         disabled={!provider}
         onChange={(e) => onChange(e.target.value || null)}
       >
-        <option value="">{provider ? "Provider default" : "Choose a provider first"}</option>
+        <option value="">{provider ? emptyLabel : "Choose a provider first"}</option>
         {models.map((m) => (
           <option key={m.id} value={m.id}>
             {m.label}
           </option>
         ))}
-        {!known && value && <option value={value}>{value}</option>}
+        {!known && value && <option value={value}>{value} (not offered now)</option>}
       </select>
     </Field>
   );

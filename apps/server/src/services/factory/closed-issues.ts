@@ -52,6 +52,19 @@ export function settleClosedIssues(ctx: FactoryContext, project: Project): numbe
   return settled;
 }
 
+/** A child closed outside its pipeline can satisfy dependencies only with a resolving merge. */
+export function settleClosedSplitChild(
+  ctx: FactoryContext,
+  project: Project,
+  item: FactoryItem,
+): boolean {
+  if (!item.splitChild) return false;
+  const issue = closedIssueOf(ctx, project.id, item);
+  if (!issue) return false;
+  settle(ctx, project, item, issue);
+  return true;
+}
+
 function settle(ctx: FactoryContext, project: Project, item: FactoryItem, issue: GithubIssue) {
   const at = ctx.now().toISOString();
   const closedAs = issue.stateReason ? CLOSED_AS[issue.stateReason] : "";

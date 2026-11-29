@@ -20,6 +20,7 @@ import type { InboxService } from "../inbox-service";
 import { budgetSpend, type FactoryContext, factoryNotice, raiseInbox } from "./context";
 import { drainLine } from "./drain";
 import { digestFollowUps } from "./follow-ups-held";
+import { itemHeld } from "./hold";
 import { digestLessons } from "./lessons";
 import { prInboxIds } from "./merge";
 import { localDay } from "./policy";
@@ -84,12 +85,16 @@ export async function writeDigest(
 /**
  * Work that waits on a person, whenever it happened, by the definition the Factory view's "Needs
  * you" uses (`factoryNeed`): escalations, failures with an open PR or from the last day that the
- * factory doesn't recover by itself, and specs waiting for approval.
+ * factory doesn't recover by itself, specs waiting for approval, and split plans waiting for a
+ * decision.
  */
 export function needsYouItems(ctx: FactoryContext, projectId: string): DigestNeed[] {
   const now = ctx.now().getTime();
   const specs = ctx.store.items(projectId, ["building"]).filter(specPending);
-  return [...ctx.store.items(projectId, OWNED_STAGES), ...specs].flatMap((item) => {
+  const splits = ctx.store
+    .items(projectId, ["backlog"])
+    .filter((i) => i.split && !itemHeld(ctx, i));
+  return [...ctx.store.items(projectId, OWNED_STAGES), ...specs, ...splits].flatMap((item) => {
     const open = ownedPr(ctx, item);
     const kind = factoryNeed(item, {
       now,

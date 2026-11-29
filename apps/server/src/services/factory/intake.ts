@@ -1,16 +1,21 @@
-import type {
-  Classification,
-  FactoryItem,
-  FactoryLoop,
-  GithubIssue,
-  Project,
-  WorkType,
+import {
+  type Classification,
+  FACTORY_HOLD_LABEL,
+  type FactoryItem,
+  type FactoryLoop,
+  type FactoryTuning,
+  type GithubIssue,
+  type Project,
+  type WorkType,
 } from "@codeden/contracts";
 import { errorMessage } from "../errors";
 import { classifyIssue, TYPE_LABEL } from "./classify";
+import { settleClosedSplitChild } from "./closed-issues";
 import type { FactoryContext } from "./context";
 import { issueHeld, itemHeld } from "./hold";
 import { slugify } from "./policy";
+import { managedSplitChild, matchesSplitChild, splitMarker } from "./split-markers";
+import { needsFeaturePlan, SPLIT_TYPE_DEFERRED, splitChildReady } from "./split-planning";
 import { isTrustedAuthor, trustedLogins } from "./trust";
 
 /**
@@ -61,7 +66,12 @@ export async function intakeIssues(
   loop: FactoryLoop,
 ): Promise<FactoryLoop> {
   const items = ctx.store.items(project.id);
-  const known = new Set(items.flatMap((i) => (i.issue ? [i.issue.number] : [])));
+  const known = new Set(
+    items.flatMap((i) => [
+      ...(i.issue ? [i.issue.number] : []),
+      ...(i.split?.children.flatMap((child) => (child.issue ? [child.issue.number] : [])) ?? []),
+    ]),
+  );
   const openIssues = ctx.github.openIssues(project.id);
   const open = new Set(openIssues.map((i) => i.number));
   const fresh = openIssues.filter(
@@ -71,8 +81,32 @@ export async function intakeIssues(
   if (fresh.length === 0 && ignored.length === 0) return loop;
   const viewer = await ctx.github.viewerLogin().catch(() => null);
   const trusted = trustedLogins(project.factoryLimits, viewer);
+  const creating = items.flatMap((item) => {
+    const { issue, split } = item;
+    if (!issue || !split) return [];
+    return split.children.flatMap((child) =>
+      child.creation
+        ? [
+            {
+              author: child.creation.author,
+              marker: splitMarker(issue.number, split.revision, child.key),
+            },
+          ]
+        : [],
+    );
+  });
 
   for (const issue of fresh.sort((a, b) => a.number - b.number)) {
+    if (
+      managedSplitChild(issue.body, issue.author, viewer) ||
+      creating.some(
+        ({ author, marker }) =>
+          author.toLowerCase() === issue.author?.toLowerCase() &&
+          matchesSplitChild(issue.body, marker),
+      )
+    ) {
+      continue;
+    }
     const ok = isTrustedAuthor(issue.author, trusted);
     if (!ok && viewer === null) continue;
     const by = issue.author ? `@${issue.author}` : "an unknown author";
@@ -120,15 +154,20 @@ export async function intakeIssues(
  * Classify waiting items (oldest first, a few per tick) and queue them for an agent. A held one
  * (`hold.ts`) is parked: no model call until it is released.
  */
-export async function classifyPending(ctx: FactoryContext, project: Project): Promise<void> {
+export async function classifyPending(
+  ctx: FactoryContext,
+  project: Project,
+  tuning: FactoryTuning,
+): Promise<void> {
   const pending = ctx.store
     .items(project.id, ["candidate"])
-    .filter((i) => i.trust !== "untrusted" && !itemHeld(ctx, i))
+    .filter((i) => i.trust !== "untrusted" && !itemHeld(ctx, i) && splitChildReady(ctx, i))
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
     .slice(0, CLASSIFY_PER_TICK);
   for (const item of pending) {
     try {
-      await classifyOne(ctx, project, item);
+      if (settleClosedSplitChild(ctx, project, item)) continue;
+      await classifyOne(ctx, project, item, tuning);
     } catch (error) {
       ctx.log?.(`factory: classify ${item.id}: ${errorMessage(error)}`);
       ctx.store.updateItem(item.id, (i) => ({
@@ -139,15 +178,28 @@ export async function classifyPending(ctx: FactoryContext, project: Project): Pr
   }
 }
 
-async function classifyOne(ctx: FactoryContext, project: Project, item: FactoryItem) {
-  const labels = item.issue ? (ctx.github.issue(project.id, item.issue.number)?.labels ?? []) : [];
+async function classifyOne(
+  ctx: FactoryContext,
+  project: Project,
+  item: FactoryItem,
+  tuning: FactoryTuning,
+) {
+  const labels =
+    item.splitChild && item.issue
+      ? await ctx.github.issueLabels(project.id, item.issue.number)
+      : item.issue
+        ? (ctx.github.issue(project.id, item.issue.number)?.labels ?? [])
+        : [];
+  if (item.splitChild && labels.includes(FACTORY_HOLD_LABEL)) return;
   const classification = await classifyIssue(
     { title: item.title, body: item.summary, labels },
     (system, prompt) => ctx.complete("factory classification", system, prompt),
     ctx.now(),
   );
   const { type } = classification;
+  if (ctx.store.item(item.id)?.stage !== "candidate" || !splitChildReady(ctx, item)) return;
   const issue = item.issue ?? (await createIssueFor(ctx, project, item, type));
+  const defer = needsFeaturePlan({ ...item, stage: "backlog", type, issue }, tuning);
   const updated = ctx.store.updateItem(item.id, (i) => ({
     ...i,
     stage: "backlog",
@@ -155,10 +207,11 @@ async function classifyOne(ctx: FactoryContext, project: Project, item: FactoryI
     classification,
     issue,
     workKey: issue ? `issue:${issue.number}` : i.workKey,
+    nudges: defer ? { ...i.nudges, [SPLIT_TYPE_DEFERRED]: ctx.now().toISOString() } : i.nudges,
     note: null,
   }));
   // A new issue already says what it is; an existing one hears it in a comment.
-  if (item.issue) await announceType(ctx, project.id, updated, classification);
+  if (item.issue && !defer) await announceType(ctx, project.id, updated, classification);
 }
 
 /** Label the issue with its type and say on it which pipeline it goes down. */

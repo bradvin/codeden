@@ -1,8 +1,18 @@
 import type { WorkType } from "@codeden/contracts";
-import { AlertTriangle, Coins, ListChecks, RotateCcw, ShieldAlert, UserRound } from "lucide-react";
+import {
+  AlertTriangle,
+  Clock,
+  Coins,
+  GitFork,
+  ListChecks,
+  RotateCcw,
+  ShieldAlert,
+  UserRound,
+} from "lucide-react";
 import type { ReactNode } from "react";
 import { capText, costText, costTitle, hasCost, nearCap } from "@/components/factory/item-cost";
 import { PR_STATE_LABEL, TYPE_LABEL } from "@/components/factory/meta";
+import { splitProgress } from "@/lib/factory-split";
 import { ageShort } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { type CardState, cardNumber, cardStateLabel, prLabel, type ViewCard } from "./stages";
@@ -125,6 +135,13 @@ export function ViewCardButton({
   const checks = card.place === "reviewing" || card.place === "merge" ? w.checks : null;
   const cost = hasCost(w.cost) ? w.cost : null;
   const since = ageShort(card.since, now);
+  // A split parent shows its children's progress; a child, its parent and what it waits for.
+  const split =
+    w.split && (w.split.state === "tracking" || w.split.state === "completed")
+      ? splitProgress(w.split)
+      : null;
+  const parent = w.splitChild?.parentIssue.number ?? null;
+  const waits = card.waitsOn ?? [];
   return (
     <button
       type="button"
@@ -158,8 +175,29 @@ export function ViewCardButton({
         </span>
       </div>
       <div className="mt-1 line-clamp-2 text-[12.5px] leading-snug font-medium">{w.title}</div>
-      {(w.attempts > 0 || pr || checks || cost) && (
+      {(w.attempts > 0 || pr || checks || cost || split || parent || waits.length > 0) && (
         <div className="mt-1 flex flex-wrap items-center gap-1">
+          {split && (
+            <Pill
+              title={`Split feature: ${split.merged} of ${split.total} children merged`}
+              testId="factory-view-card-split"
+            >
+              <GitFork className="size-2.5" aria-hidden /> {split.merged}/{split.total}
+            </Pill>
+          )}
+          {parent && (
+            <Pill title={`Part of split feature #${parent}`} testId="factory-view-card-parent">
+              <GitFork className="size-2.5" aria-hidden /> #{parent}
+            </Pill>
+          )}
+          {waits.length > 0 && (
+            <Pill
+              title={`Waits for ${waits.join(", ")} to merge and finish the CI watch on main`}
+              testId="factory-view-card-waits"
+            >
+              <Clock className="size-2.5" aria-hidden /> after {waits.join(", ")}
+            </Pill>
+          )}
           {w.attempts > 0 && (
             <Pill tone="person" title={`Revise round ${w.attempts}`}>
               <RotateCcw className="size-2.5" aria-hidden /> {w.attempts}
