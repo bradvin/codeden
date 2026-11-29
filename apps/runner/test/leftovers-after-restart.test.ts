@@ -35,11 +35,15 @@ const BASH = p("C:\\Program Files\\Git\\usr\\bin\\bash.exe");
 /** When this (runner) process started, as `endProcessesInside` computes it. */
 const RUNNER_STARTED_AT = Date.now() - process.uptime() * 1000;
 const MINUTE = 60_000;
+const RUNNER = 0;
 const DESKTOP_APP = 47_000;
 
+// Keep the captured parent links, with the real worker PID reserved for the runner row.
+const fixturePid = (id: number) => process.pid + id;
+
 const row = (pid: number, ppid: number, extra: Partial<ProcessRow>): ProcessRow => ({
-  pid,
-  ppid,
+  pid: fixturePid(pid),
+  ppid: fixturePid(ppid),
   exe: null,
   commandLine: null,
   cwd: null,
@@ -50,7 +54,7 @@ const row = (pid: number, ppid: number, extra: Partial<ProcessRow>): ProcessRow 
 /** The restarted runner (this process) under the desktop app that started it. */
 const codeden: ProcessRow[] = [
   row(DESKTOP_APP, 1, { exe: p("C:\\Program Files\\CodeDen\\CodeDen.exe"), startedAt: 0 }),
-  row(process.pid, DESKTOP_APP, { exe: NODE, startedAt: RUNNER_STARTED_AT }),
+  row(RUNNER, DESKTOP_APP, { exe: NODE, startedAt: RUNNER_STARTED_AT }),
 ];
 
 /**
@@ -85,7 +89,7 @@ function devServer(wt: string): ProcessRow[] {
     }),
   ];
 }
-const DEV_SERVER = [82416, 89224, 78096, 79160, 76632];
+const DEV_SERVER = [82416, 89224, 78096, 79160, 76632].map(fixturePid);
 
 /**
  * The hooks builder (#78) ran CodeDen's runner from its worktree with tsx, 1.5 hours before the
@@ -134,7 +138,7 @@ function usersOwn(wt: string): ProcessRow[] {
     }),
   ];
 }
-const USERS_OWN = [5100, 6000, 6001, 6002];
+const USERS_OWN = [5100, 6000, 6001, 6002].map(fixturePid);
 
 async function endInside(dir: string, table: ProcessRow[], removing = true): Promise<number[]> {
   const killed: number[] = [];
@@ -154,7 +158,7 @@ describe("removing a worktree after the runner restarted (#99)", () => {
 
   it("ends the dev server an agent started in the worktree before the restart", async () => {
     const killed = await endInside(SCOUT_WT, table);
-    expect(killed).toEqual(expect.arrayContaining([76632]));
+    expect(killed).toEqual(expect.arrayContaining([fixturePid(76632)]));
     // With working directories known, its whole chain (shells, npx, cmd) counts too.
     expect(killed.sort((a, b) => a - b)).toEqual([...DEV_SERVER].sort((a, b) => a - b));
   });
@@ -162,13 +166,15 @@ describe("removing a worktree after the runner restarted (#99)", () => {
   it("still ends it on Windows, which doesn't report working directories (#608)", async () => {
     const windowsTable = table.map((r) => ({ ...r, cwd: null }));
     // Its command line names the worktree; the shells, npx and cmd above it exit once it does.
-    expect(await endInside(SCOUT_WT, windowsTable)).toEqual([76632]);
+    expect(await endInside(SCOUT_WT, windowsTable)).toEqual([fixturePid(76632)]);
   });
 
   it("never ends the user's editor or terminal there, nor CodeDen", async () => {
     // What the tree kills of the chosen processes end (`taskkill /T` follows parent pids).
     const ended = withDescendants(await endInside(SCOUT_WT, table), table);
-    for (const pid of [...USERS_OWN, process.pid, DESKTOP_APP]) expect(ended).not.toContain(pid);
+    for (const pid of [...USERS_OWN, process.pid, fixturePid(DESKTOP_APP)]) {
+      expect(ended).not.toContain(pid);
+    }
   });
 
   it("never ends a person's editor by ending the shell it runs under (P1 review)", async () => {
@@ -187,12 +193,12 @@ describe("removing a worktree after the runner restarted (#99)", () => {
     const ended = withDescendants(await endInside(SCOUT_WT, rows), rows);
     expect([...ended]).toEqual([]);
     // Without the editor under it, the same shell is a leftover like any other.
-    expect(await endInside(SCOUT_WT, [...codeden, shell])).toEqual([100]);
+    expect(await endInside(SCOUT_WT, [...codeden, shell])).toEqual([fixturePid(100)]);
   });
 
   it("ends a process running an executable from inside the worktree, started before it", async () => {
     const killed = await endInside(HOOKS_WT, table);
-    expect(killed.sort((a, b) => a - b)).toEqual([82596, 84536]);
+    expect(killed.sort((a, b) => a - b)).toEqual([82596, 84536].map(fixturePid));
   });
 
   it("leaves them alone when a session only stops (its worktree stays)", async () => {
@@ -325,7 +331,7 @@ describe("a worktree moved to the trash before the restart (#99, P2 review)", ()
       },
       // As on Windows: the trashed esbuild.exe can't be deleted while it runs.
       remove: async (path) => {
-        if (alive.has(84536)) {
+        if (alive.has(fixturePid(84536))) {
           throw new CommandError(
             "worktree_in_use",
             "A file in the worktree is in use (esbuild.exe).",
@@ -335,10 +341,12 @@ describe("a worktree moved to the trash before the restart (#99, P2 review)", ()
       },
     });
 
-    expect([...withDescendants(killed, table)].sort((a, b) => a - b)).toEqual([82596, 84536]);
+    expect([...withDescendants(killed, table)].sort((a, b) => a - b)).toEqual(
+      [82596, 84536].map(fixturePid),
+    );
     expect(existsSync(entry)).toBe(false);
     expect(existsSync(original)).toBe(true);
-    for (const pid of [90001, 70000, 70001, 5100]) expect(alive.has(pid)).toBe(true);
+    for (const id of [90001, 70000, 70001, 5100]) expect(alive.has(fixturePid(id))).toBe(true);
   });
 });
 
@@ -384,6 +392,6 @@ describe("ending what holds a trashed worktree, by age (#99, second review)", ()
   });
 
   it("still ends a leftover tree that is old all the way down", async () => {
-    expect(await ended(watcher(500))).toEqual([100, 101]);
+    expect(await ended(watcher(500))).toEqual([100, 101].map(fixturePid));
   });
 });
