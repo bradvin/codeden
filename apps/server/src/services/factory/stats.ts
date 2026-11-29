@@ -94,8 +94,10 @@ export function viewRecentItems(
       const at = Date.parse(i.finishedAt ?? i.updatedAt);
       return ownsOpenPr(i) || now.getTime() - at < DAY_MS;
     }
-    if (i.stage === "merged")
-      return i.mergedAt !== null && localDay(new Date(i.mergedAt)) === today;
+    if (i.stage === "merged") {
+      const at = i.split?.state === "completed" ? i.finishedAt : i.mergedAt;
+      return at !== null && localDay(new Date(at)) === today;
+    }
     return false;
   });
 }

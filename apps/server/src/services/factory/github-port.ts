@@ -9,12 +9,14 @@ import {
   type PrMergeState,
 } from "@codeden/contracts";
 import { errorMessage } from "../errors";
+import { toGithubIssue } from "../github/diff";
 import { EVIDENCE_HEADING } from "../github/evidence";
 import type { GithubService } from "../github/github-service";
 import { authorAssociation } from "../github/graphql";
 import * as commentOps from "./github-port-comments";
 import * as prOps from "./github-port-prs";
 import * as revertOps from "./github-port-revert";
+import * as splitOps from "./github-port-splits";
 
 /** A pull request as the merge checks read it. */
 export interface FactoryPr {
@@ -105,7 +107,7 @@ export type Commenter = IssueAuthor;
 export interface FactoryGithub {
   isGithubProject(projectId: string): boolean;
   /** The login of the account CodeDen uses on GitHub (always trusted); null when unknown. */
-  viewerLogin(): Promise<string | null>;
+  viewerLogin(opts?: { fresh: boolean }): Promise<string | null>;
   /** An issue's author and their association with the repository (one API call). */
   issueAuthor(projectId: string, number: number): Promise<IssueAuthor>;
   /**
@@ -117,6 +119,20 @@ export interface FactoryGithub {
     projectId: string,
     req: { title: string; body: string; labels: string[] },
   ): Promise<GitHubIssueRef>;
+  /** Find the issue after a lost creation response, by its marker and original author. */
+  findSplitChild(
+    projectId: string,
+    lookup: splitOps.SplitIssueLookup,
+  ): Promise<GitHubIssueRef | null>;
+  /** Idempotently attach the child to its parent, checking the stop controls before a write. */
+  linkSplitChild(
+    projectId: string,
+    parent: number,
+    child: number,
+    canWrite: () => boolean,
+  ): Promise<boolean>;
+  /** Close a split parent as completed after the child changes have merged. */
+  completeSplitParent(projectId: string, number: number, canWrite: () => boolean): Promise<boolean>;
   labelIssue(projectId: string, number: number, labels: string[]): Promise<void>;
   /** Remove labels from an issue (one it doesn't have is no error); the projection follows. */
   unlabelIssue(projectId: string, number: number, labels: string[]): Promise<void>;
@@ -125,6 +141,8 @@ export interface FactoryGithub {
   openIssues(projectId: string): GithubIssue[];
   /** One issue from the projection (open or closed); null when it was never synced. */
   issue(projectId: string, number: number): GithubIssue | null;
+  /** Current issue labels from GitHub, for a builder decision immediately before launch. */
+  issueLabels(projectId: string, number: number): Promise<string[]>;
   /** A PR as last synced (projection, no API call); null when unknown. */
   prRef(projectId: string, number: number): GitHubPrRef | null;
   /**
@@ -207,8 +225,9 @@ export class GithubFactoryPort implements FactoryGithub {
 
   constructor(private readonly github: GithubService) {}
 
-  async viewerLogin(): Promise<string | null> {
-    if (this.login && Date.now() - this.login.at < LOGIN_TTL_MS) return this.login.value;
+  async viewerLogin(opts?: { fresh: boolean }): Promise<string | null> {
+    if (!opts?.fresh && this.login && Date.now() - this.login.at < LOGIN_TTL_MS)
+      return this.login.value;
     const value = await this.github
       .connection()
       .then((c) => c.login)
@@ -249,6 +268,30 @@ export class GithubFactoryPort implements FactoryGithub {
     return { number: issue.number, url: issue.url, title: issue.title };
   }
 
+  findSplitChild(
+    projectId: string,
+    lookup: splitOps.SplitIssueLookup,
+  ): Promise<GitHubIssueRef | null> {
+    return splitOps.findSplitChild(this.github, projectId, lookup);
+  }
+
+  linkSplitChild(
+    projectId: string,
+    parent: number,
+    child: number,
+    canWrite: () => boolean,
+  ): Promise<boolean> {
+    return splitOps.linkSplitChild(this.github, projectId, parent, child, canWrite);
+  }
+
+  completeSplitParent(
+    projectId: string,
+    number: number,
+    canWrite: () => boolean,
+  ): Promise<boolean> {
+    return splitOps.completeSplitParent(this.github, projectId, number, canWrite);
+  }
+
   async labelIssue(projectId: string, number: number, labels: string[]): Promise<void> {
     await this.github.labelIssue(projectId, number, { add: labels, remove: [] });
   }
@@ -267,6 +310,14 @@ export class GithubFactoryPort implements FactoryGithub {
 
   issue(projectId: string, number: number): GithubIssue | null {
     return this.github.data.issue(projectId, number) ?? null;
+  }
+
+  async issueLabels(projectId: string, number: number): Promise<string[]> {
+    const repo = this.github.githubRepo(projectId);
+    const { data } = await this.github.client.run((o) =>
+      o.rest.issues.get({ owner: repo.owner, repo: repo.repo, issue_number: number }),
+    );
+    return toGithubIssue(projectId, data).labels;
   }
 
   prRef(projectId: string, number: number): GitHubPrRef | null {

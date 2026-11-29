@@ -302,7 +302,13 @@ export class FactoryStore {
     );
     const merged = and(
       eq(factoryItems.stage, "merged"),
-      sql`${field("$.mergedAt")} >= ${mergedSince}`,
+      or(
+        sql`${field("$.mergedAt")} >= ${mergedSince}`,
+        and(
+          sql`${field("$.split.state")} = 'completed'`,
+          sql`${field("$.finishedAt")} >= ${mergedSince}`,
+        ),
+      ),
     );
     return this.db
       .select()

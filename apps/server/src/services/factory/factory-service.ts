@@ -24,6 +24,7 @@ import {
   type FactoryScorecard,
   type FactorySetTypeRequest,
   type FactorySpecDecisionRequest,
+  type FactorySplitDecisionRequest,
   type FactorySpotCheckRequest,
   type FactorySpotCheckResponse,
   type FactoryStatus,
@@ -85,6 +86,7 @@ import {
 } from "./sessions";
 import { SlotBoard } from "./slots";
 import { assertSpecAllowsPr, decideSpec } from "./spec-approval";
+import { decideFeatureSplit } from "./split-planning";
 import { decideSpotCheck, fileSpotCheckIssue } from "./spot-checks";
 import { buildStatus } from "./status";
 import { recordStop } from "./stops";
@@ -671,6 +673,19 @@ export class FactoryService {
     req: FactorySpecDecisionRequest,
   ): Promise<FactoryItem> {
     const item = await decideSpec(this.ctx, projectId, itemId, req);
+    this.soon(projectId);
+    return item;
+  }
+
+  /** Record a versioned split decision without doing any GitHub work in the request. */
+  async decideSplit(
+    projectId: string,
+    itemId: string,
+    req: FactorySplitDecisionRequest,
+  ): Promise<FactoryItem> {
+    const item = await this.serialize(projectId, "decide split", () =>
+      decideFeatureSplit(this.ctx, this.item(projectId, itemId), req),
+    );
     this.soon(projectId);
     return item;
   }

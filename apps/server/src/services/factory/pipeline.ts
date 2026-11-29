@@ -190,10 +190,17 @@ export async function submitAnalysis(
     ctx.projects.get(item.projectId),
     ctx.store.loopOrNew(item.projectId, ctx.now()),
   );
+  const plannedCriteria = item.splitChild
+    ? ctx.store
+        .item(item.splitChild.parentId)
+        ?.split?.children.find((child) => child.key === item.splitChild?.key)?.acceptanceCriteria
+    : undefined;
   const updated = ctx.store.updateItem(item.id, (i) => ({
     ...i,
     investigation,
-    acceptanceCriteria: report.acceptanceCriteria ?? i.acceptanceCriteria,
+    acceptanceCriteria: plannedCriteria
+      ? [...new Set([...plannedCriteria, ...(report.acceptanceCriteria ?? i.acceptanceCriteria)])]
+      : (report.acceptanceCriteria ?? i.acceptanceCriteria),
     specApproval: approvalOnSubmit(ctx, i, gated),
     note: gated ? "Waiting for you to approve the spec" : null,
   }));

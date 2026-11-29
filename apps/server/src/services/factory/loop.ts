@@ -6,9 +6,9 @@ import {
   type Project,
 } from "@codeden/contracts";
 import { errorMessage } from "../errors";
-import { builderWanted, chooseAgent } from "./agent-choice";
+import { routeBuilder } from "./builder-routing";
 import { archiveFinished, sweepFailedSessions } from "./cleanup";
-import { closedIssueOf, settleClosedIssues } from "./closed-issues";
+import { closedIssueOf, settleClosedIssues, settleClosedSplitChild } from "./closed-issues";
 import { budgetSpend, type FactoryContext, visionOf } from "./context";
 import { advanceDrain } from "./drain";
 import { fileDueFollowUps } from "./follow-ups";
@@ -30,6 +30,7 @@ import { advanceScout } from "./scout";
 import { claimSlot } from "./slots";
 import { settleSpecInbox } from "./spec-approval";
 import { closeEarlyPrs } from "./spec-early-pr";
+import { advanceSplits, blocksSplitParent, settleSplits, splitChildBlocker } from "./split-work";
 import { settleSpotCheckInbox } from "./spot-checks";
 import { OWNED_STAGES } from "./store";
 import { mayAutoMerge } from "./trust";
@@ -172,7 +173,10 @@ export async function runTick(
     const over = budgetExceeded(spend, project.factoryLimits);
     if (over) loop = { ...loop, state: "paused", pausedReason: over };
   }
-  if (loop.state === "paused") return save(ctx, loop, now);
+  if (loop.state === "paused") {
+    await settleSplits(ctx, projectId, false);
+    return save(ctx, loop, now);
+  }
 
   // While draining nothing new is taken on: no intake, no classification, no scout, and only
   // the drain's own items may claim an agent (a fresh builder after its builder was lost, or a
@@ -181,7 +185,8 @@ export async function runTick(
   if (!drained) {
     loop = await intakeIssues(ctx, project, loop);
     loop = await intakeFailedChecks(ctx, project, loop);
-    await classifyPending(ctx, project);
+    await classifyPending(ctx, project, loop.tuning);
+    await advanceSplits(ctx, project, loop);
   }
   // Builders of work that failed for a reason outside its code, or whose builder was marked
   // failed by a message racing its turn, carry on: ahead of new work for the free agents.
@@ -192,6 +197,7 @@ export async function runTick(
   });
   await recoverTurnRaceFailures(ctx, project, loop, drained);
   await assignAgents(ctx, project, loop, drained);
+  await settleSplits(ctx, projectId, !drained);
   if (project.autonomyMode === "dark_factory" && !drained) {
     loop = await advanceScout(ctx, project, loop);
   }
@@ -230,7 +236,8 @@ function deriveState(ctx: FactoryContext, projectId: string, loop: FactoryLoop):
 }
 
 /** Notes the scheduler writes on queued items (replaced or cleared as things change). */
-const HOLD_NOTE = /^(Waiting: finishing open work|Deferred: likely overlaps)/;
+const HOLD_NOTE =
+  /^(Waiting: (finishing open work|prerequisites|parent issue|the factory is (setting up the split|stopped))|Deferred: likely overlaps)/;
 
 /** Say why a queued item waits (`note`), or clear such a note once it no longer holds (null). */
 function scheduleNote(ctx: FactoryContext, itemId: string, note: string | null): void {
@@ -284,6 +291,8 @@ async function assignAgents(
   const vision = visionOf(project).text;
   let full = false;
   for (const { item, overlap } of queue) {
+    if (item.split?.state === "tracking") continue;
+    if (settleClosedSplitChild(ctx, project, item)) continue;
     if (closedIssueOf(ctx, project.id, item)) {
       ctx.store.updateItem(item.id, (i) => ({
         ...i,
@@ -291,6 +300,12 @@ async function assignAgents(
         reason: "The issue was closed on GitHub",
         finishedAt: ctx.now().toISOString(),
       }));
+      continue;
+    }
+    if (blocksSplitParent(item, loop)) continue;
+    const prerequisite = splitChildBlocker(ctx, item);
+    if (prerequisite) {
+      scheduleNote(ctx, item.id, prerequisite);
       continue;
     }
     const takesRoom = !finishesOpenWork(ctx, item);
@@ -313,9 +328,8 @@ async function assignAgents(
 }
 
 /**
- * Start a builder for a queued item; true when the item is building. Docs items build on the
- * docs builder's provider and model when one is chosen, the rest on the builder's
- * (`agent-choice.ts`); an unavailable provider is skipped, and with none available it waits.
+ * Start a builder for a queued item; true when the item is building. Current issue labels
+ * can route it to a different provider and model (`builder-routing.ts`).
  */
 async function startBuilder(
   ctx: FactoryContext,
@@ -324,15 +338,28 @@ async function startBuilder(
   vision: string,
   loop: FactoryLoop,
 ): Promise<boolean> {
-  const choice = chooseAgent(ctx, project, builderWanted(item, loop.tuning), "build");
-  if ("waiting" in choice) {
-    ctx.store.updateItem(item.id, (i) => ({ ...i, note: choice.waiting }));
-    return false;
-  }
-  const { provider, model } = choice;
   try {
-    const lessons = await briefLessons(ctx, item);
-    const res = await ctx.sessions.startBuilder(item, vision, provider, model, lessons);
+    // With label rules, read the issue after gathering the brief, just before starting.
+    const lessons = loop.tuning.builderRules?.length ? await briefLessons(ctx, item) : null;
+    const { choice, reason } = await routeBuilder(ctx, project, item, loop.tuning);
+    if ("waiting" in choice) {
+      ctx.store.updateItem(item.id, (i) => ({ ...i, note: choice.waiting }));
+      return false;
+    }
+    const { provider, model } = choice;
+    const builderLessons = lessons ?? (await briefLessons(ctx, item));
+    // A stop can complete while GitHub or the runner is preparing this launch.
+    const currentProject = ctx.projects.get(project.id);
+    if (
+      !isFactoryMode(currentProject.autonomyMode) ||
+      currentProject.archivedAt ||
+      currentProject.killSwitch ||
+      ctx.settings.get().factory.killSwitch
+    ) {
+      return false;
+    }
+    if (item.splitChild && (itemHeld(ctx, item) || splitChildBlocker(ctx, item))) return false;
+    const res = await ctx.sessions.startBuilder(item, vision, provider, model, builderLessons);
     if (res.status === "conflict") {
       const other = res.existing.map((w) => w.workKey).join(", ");
       ctx.store.updateItem(item.id, (i) => ({
@@ -343,11 +370,15 @@ async function startBuilder(
     }
     if (res.status !== "started" && res.status !== "queued") return false;
     const session = ctx.repo.find(res.sessionId)?.session;
+    const builderProvider = session?.provider ?? (provider === "auto" ? null : provider);
     ctx.store.updateItem(item.id, (i) => ({
       ...i,
       stage: "building",
       builderSessionId: res.sessionId,
-      builderProvider: session?.provider ?? (provider === "auto" ? null : provider),
+      builderProvider,
+      ...(reason && builderProvider
+        ? { builderRouting: { provider: builderProvider, model: session?.model ?? model, reason } }
+        : i.builderRouting && { builderRouting: null }),
       note: null,
     }));
     return true;

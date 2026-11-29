@@ -232,6 +232,14 @@ export function builderPrompt(
     `Pipeline: ${PIPELINE[type]}.`,
     "",
     issueBlock(item),
+    ...(item.splitChild
+      ? [
+          "",
+          `This issue is one deliverable of feature #${item.splitChild.parentIssue.number}. Use the parent issue for context and keep your changes within this child's scope.`,
+          "Acceptance criteria for this child:",
+          criteriaList(item.acceptanceCriteria),
+        ]
+      : []),
     ...(old
       ? [
           "",
