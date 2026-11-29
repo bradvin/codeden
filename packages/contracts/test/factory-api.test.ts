@@ -141,6 +141,62 @@ describe("review summaries (§10.1)", () => {
 });
 
 describe("factory API contracts (§10.1)", () => {
+  it("replays split plans, partial issue creation and the builder choice from item events", () => {
+    const parent = {
+      ...item,
+      split: {
+        state: "approved",
+        revision: "revision-1",
+        reason: "The API and picker have distinct scopes.",
+        children: [
+          {
+            key: "api",
+            title: "Implement the API",
+            scope: "Expose the saved searches API.",
+            acceptanceCriteria: ["A saved search can be created and listed."],
+            dependsOn: [],
+            issue: { number: 4, url: "https://github.com/acme/app/issues/4" },
+            itemId: "api-item",
+            stage: "backlog",
+          },
+          {
+            key: "picker",
+            title: "Implement the picker",
+            scope: "Open a saved search from the picker.",
+            acceptanceCriteria: ["The picker opens the selected saved search."],
+            dependsOn: ["api"],
+            labels: ["ui"],
+            creation: { author: "octocat", since: ts },
+          },
+        ],
+      },
+    };
+    const child = {
+      ...item,
+      splitChild: {
+        parentId: "parent",
+        parentIssue: { number: 2, url: "https://github.com/acme/app/issues/2" },
+        key: "picker",
+        dependsOn: ["api"],
+      },
+      builderRouting: {
+        provider: "claude",
+        model: "claude-opus-5-5",
+        reason: "The UI rule matched.",
+      },
+    };
+    for (const [index, planned] of [parent, child].entries()) {
+      const event = {
+        seq: index + 1,
+        ts,
+        sessionId: null,
+        type: "factory.item.updated",
+        payload: { item: planned },
+      };
+      expect(EventEnvelope.parse(JSON.parse(JSON.stringify(event)))).toEqual(event);
+    }
+  });
+
   it("round-trips items, loops and the item event", () => {
     expect(FactoryItem.parse(item)).toEqual(item);
     const finished = {

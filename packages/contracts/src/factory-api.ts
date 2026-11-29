@@ -1,6 +1,12 @@
 import { z } from "zod";
 import { GitHubIssueRef, GitHubPrRef, Id, ProviderId, Timestamp } from "./common";
-import { AutonomyMode, FactoryLimits, FactoryLoopState, MergePath } from "./factory";
+import {
+  AutonomyMode,
+  FactoryItemStage,
+  FactoryLimits,
+  FactoryLoopState,
+  MergePath,
+} from "./factory";
 import { FactoryItemCost } from "./factory-cost";
 import { DigestFollowUps, FactoryFollowUp, ReviewFollowUps } from "./factory-follow-ups";
 import { FactoryHeldIssue, FactoryHold, FactoryStop } from "./factory-hold";
@@ -24,6 +30,14 @@ import {
   WorkType,
 } from "./factory-pipeline";
 import { FactoryFailureKind, FactoryPrEntry } from "./factory-prs";
+import {
+  FactoryBuilderRouting,
+  FactoryBuilderRule,
+  FactoryChildLabelCriterion,
+  FactorySplit,
+  FactorySplitChild,
+  FactorySplitMode,
+} from "./factory-split";
 import {
   DigestSpotChecks,
   FactorySpotChecks,
@@ -50,30 +64,7 @@ export function isFactoryMode(mode: AutonomyMode): boolean {
 export const FactoryItemSource = z.enum(["discovery", "issue", "failed_check", "revert"]);
 export type FactoryItemSource = z.infer<typeof FactoryItemSource>;
 
-/**
- * Where a work item is in its life (the pipeline step is derived from it, see `pipelineStep`):
- * - `candidate`: received, waiting to be classified (Identify type)
- * - `ignored`: an issue by an untrusted author; nothing runs until someone lets it in
- * - `backlog`: classified, waiting for a free agent
- * - `building` (reproduce or analyze, then implement), `verifying` (merge checks, the review,
- *   then ready to merge), `watching` (merged automatically, main CI watched)
- * - `merged` (done), `reverted`, `rejected` (not reproduced, declined, closed), `failed`
- *   (merge checks), `escalated` (touches a protected area: yours to merge)
- */
-export const FactoryItemStage = z.enum([
-  "candidate",
-  "ignored",
-  "backlog",
-  "building",
-  "verifying",
-  "watching",
-  "merged",
-  "reverted",
-  "rejected",
-  "failed",
-  "escalated",
-]);
-export type FactoryItemStage = z.infer<typeof FactoryItemStage>;
+export { FactoryItemStage } from "./factory";
 
 /** The merge checks; all must pass before an automatic merge. */
 export const MergeCheckName = z.enum([
@@ -228,10 +219,16 @@ export const FactoryItem = z.object({
    * null when the spec needed none (approval off, a dark factory, or not a feature).
    */
   specApproval: SpecApproval.nullable().default(null),
+  /** The planning decision and child links for a feature considered for splitting. */
+  split: FactorySplit.nullable().optional(),
+  /** A split child's parent and prerequisite sibling keys. */
+  splitChild: FactorySplitChild.nullable().optional(),
   issue: GitHubIssueRef.nullable(),
   pr: GitHubPrRef.nullable(),
   builderSessionId: Id.nullable(),
   builderProvider: ProviderId.nullable(),
+  /** Why the last builder was chosen at dispatch. */
+  builderRouting: FactoryBuilderRouting.nullable().optional(),
   reviewerSessionId: Id.nullable(),
   reviewerProvider: ProviderId.nullable(),
   /** Set when the reviewer had to run on the author's provider. */
@@ -443,6 +440,14 @@ export const FactoryTuning = z.object({
    * still waiting.
    */
   specApproval: z.boolean().default(false),
+  /** Whether features are kept whole, proposed for approval, or split automatically. */
+  featureSplitMode: FactorySplitMode.optional(),
+  /** Project guidance for deciding which features have independently deliverable pieces. */
+  featureSplitGuidance: z.string().trim().max(4_000).optional(),
+  /** Optional criteria for classifying split children with project labels. */
+  childLabelCriteria: z.array(FactoryChildLabelCriterion).max(30).optional(),
+  /** Builder preferences evaluated in order against the issue's labels at dispatch. */
+  builderRules: z.array(FactoryBuilderRule).max(30).optional(),
   /**
    * "Spot-check share of automatic merges" (`factory-spot-checks.ts`): the percentage of automatic
    * merges set aside for a person's quick look, picked deterministically by work item. Merges of
@@ -468,7 +473,7 @@ export const FactoryTuningPatch = z.object(
           : (schema as z.ZodType);
       return [key, inner.optional()];
     }),
-  ) as unknown as { [K in keyof FactoryTuning]: z.ZodOptional<z.ZodType<FactoryTuning[K]>> },
+  ) as unknown as { [K in keyof FactoryTuning]-?: z.ZodOptional<z.ZodType<FactoryTuning[K]>> },
 );
 export type FactoryTuningPatch = z.infer<typeof FactoryTuningPatch>;
 
@@ -783,6 +788,11 @@ export const FactoryWorkItem = z.object({
   source: FactoryItemSource,
   /** Where its spec is in a person's approval (`FactoryItem.specApproval`); null when none. */
   specApproval: SpecApprovalState.nullable().default(null),
+  /** A planned split, or this item's link to its split parent. */
+  split: FactorySplit.nullable().optional(),
+  splitChild: FactorySplitChild.nullable().optional(),
+  /** Why the last builder was chosen at dispatch. */
+  builderRouting: FactoryBuilderRouting.nullable().optional(),
   /** Revise rounds so far. */
   attempts: z.int().nonnegative().default(0),
   reason: z.string().nullable(),
