@@ -6,6 +6,7 @@ import { SectionLabel } from "@/components/common/bits";
 import { capText } from "@/components/factory/item-cost";
 import { CheckRow, CostValue, SessionLink } from "@/components/factory/item-parts";
 import { PR_STATE_LABEL, STAGE_LABEL, stepLabel } from "@/components/factory/meta";
+import { BuilderRoutingNote } from "@/components/factory/split-card";
 import {
   Sheet,
   SheetContent,
@@ -15,10 +16,12 @@ import {
 } from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useFactoryItem } from "@/lib/factory";
+import { isSplitParent, splitParentStage } from "@/lib/factory-split";
 import { ago } from "@/lib/format";
 import { platform } from "@/lib/platform";
 import { cn } from "@/lib/utils";
 import { NeedActions } from "./need-actions";
+import { SplitSummary } from "./split-summary";
 import { cardNumber, cardStateLabel, type ViewCard } from "./stages";
 import { stepTrail } from "./step-trail";
 import { StateMarker, TypeBadge } from "./view-card";
@@ -93,6 +96,8 @@ function Body({ projectId, card }: { projectId: string; card: ViewCard }) {
   const passed = item.checks.filter((c) => c.state === "pass").length;
   // A rebuild has no PR of its own until it opens one: the factory still owns the original.
   const pr = item.pr ?? card.pr?.pr ?? card.item.ownedPr;
+  // A split parent tracks its children instead of running the pipeline itself.
+  const splitParent = isSplitParent(item);
   return (
     <div className="flex flex-col gap-5 px-4 pb-6">
       {(item.reason || card.activity) && (
@@ -116,10 +121,13 @@ function Body({ projectId, card }: { projectId: string; card: ViewCard }) {
           className="rounded-lg border border-status-waiting/30 bg-status-waiting/[0.06] px-3 py-2"
         />
       )}
-      <section>
-        <SectionLabel className="mb-1.5">Steps</SectionLabel>
-        <Trail item={item} card={card} />
-      </section>
+      <SplitSummary item={item} projectId={projectId} waitsOn={card.waitsOn} />
+      {!splitParent && (
+        <section>
+          <SectionLabel className="mb-1.5">Steps</SectionLabel>
+          <Trail item={item} card={card} />
+        </section>
+      )}
       <section className="space-y-2 rounded-xl border border-border bg-card p-3">
         <Fact label="Issue">
           {item.issue ? (
@@ -130,25 +138,34 @@ function Body({ projectId, card }: { projectId: string; card: ViewCard }) {
             "—"
           )}
         </Fact>
-        <Fact label={!item.pr && pr ? "Pull request (rebuilt)" : "Pull request"}>
-          {pr ? (
-            <ExternalButton url={pr.url}>
-              <GitPullRequest className="size-3" />#{pr.number}
-              {card.pr?.pr.number === pr.number
-                ? ` · ${PR_STATE_LABEL[card.pr.state].label}`
-                : ` · ${pr.state}`}
-            </ExternalButton>
-          ) : (
-            "—"
-          )}
+        {!splitParent && (
+          <>
+            <Fact label={!item.pr && pr ? "Pull request (rebuilt)" : "Pull request"}>
+              {pr ? (
+                <ExternalButton url={pr.url}>
+                  <GitPullRequest className="size-3" />#{pr.number}
+                  {card.pr?.pr.number === pr.number
+                    ? ` · ${PR_STATE_LABEL[card.pr.state].label}`
+                    : ` · ${pr.state}`}
+                </ExternalButton>
+              ) : (
+                "—"
+              )}
+            </Fact>
+            <Fact label="Builder">
+              <SessionLink id={item.builderSessionId} label={item.builderProvider ?? "session"} />
+            </Fact>
+            <BuilderRoutingNote routing={item.builderRouting} />
+            <Fact label="Reviewer">
+              <SessionLink id={item.reviewerSessionId} label={item.reviewerProvider ?? "session"} />
+            </Fact>
+          </>
+        )}
+        <Fact label="Stage">
+          {splitParent && item.split
+            ? splitParentStage(item.split).label
+            : STAGE_LABEL[item.stage].label}
         </Fact>
-        <Fact label="Builder">
-          <SessionLink id={item.builderSessionId} label={item.builderProvider ?? "session"} />
-        </Fact>
-        <Fact label="Reviewer">
-          <SessionLink id={item.reviewerSessionId} label={item.reviewerProvider ?? "session"} />
-        </Fact>
-        <Fact label="Stage">{STAGE_LABEL[item.stage].label}</Fact>
         {item.attempts > 0 && <Fact label="Revise rounds">{item.attempts}</Fact>}
         <Fact label="Cost">
           <CostValue cost={cost} />
@@ -156,25 +173,27 @@ function Body({ projectId, card }: { projectId: string; card: ViewCard }) {
         {cap && <Fact label="Spend cap">{cap}</Fact>}
         <Fact label="In this step">{ago(card.since)}</Fact>
       </section>
-      <section>
-        <SectionLabel className="mb-1.5">
-          Merge checks
-          {item.checks.length > 0 && ` · ${passed} of ${item.checks.length} passed`}
-        </SectionLabel>
-        {item.checks.length === 0 ? (
-          <p className="text-2xs text-muted-foreground">
-            {item.pr
-              ? "No merge checks recorded yet."
-              : "Checks run once the builder opens a pull request."}
-          </p>
-        ) : (
-          <div className="overflow-hidden rounded-xl border border-border bg-card">
-            {item.checks.map((c) => (
-              <CheckRow key={c.name} check={c} />
-            ))}
-          </div>
-        )}
-      </section>
+      {!splitParent && (
+        <section>
+          <SectionLabel className="mb-1.5">
+            Merge checks
+            {item.checks.length > 0 && ` · ${passed} of ${item.checks.length} passed`}
+          </SectionLabel>
+          {item.checks.length === 0 ? (
+            <p className="text-2xs text-muted-foreground">
+              {item.pr
+                ? "No merge checks recorded yet."
+                : "Checks run once the builder opens a pull request."}
+            </p>
+          ) : (
+            <div className="overflow-hidden rounded-xl border border-border bg-card">
+              {item.checks.map((c) => (
+                <CheckRow key={c.name} check={c} />
+              ))}
+            </div>
+          )}
+        </section>
+      )}
       {item.review && (
         <section>
           <SectionLabel className="mb-1.5">Review</SectionLabel>

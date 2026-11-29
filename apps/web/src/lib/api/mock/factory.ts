@@ -27,6 +27,14 @@ import {
   specInboxId,
 } from "./factory-spec";
 import {
+  childDetails,
+  DEMO_SPLIT_TUNING,
+  decideMockSplit,
+  replanSplitLater,
+  SPLIT_DEMO,
+  withSplitDemo,
+} from "./factory-split";
+import {
   decideMockSpotCheck,
   demoSpotChecks,
   fileMockSpotCheckIssue,
@@ -182,6 +190,10 @@ export function mockFactoryApi(world: MockWorld): FactoryApi {
   /** Decisions on specs that waited for approval, by item id. */
   const specs = new Map<string, SpecApproval>();
   reviseSpecLater(world, specs);
+  /** Factory Tuning saved from the autonomy dialog, by project (kept across reopening it). */
+  const tunings = new Map<string, FactoryTuning>();
+  /** The status before a settings save rebuilt it, so split decisions made so far stay. */
+  const carried = new Map<string, FactoryStatus>();
   /** Follow-ups filed with "File issue", by `<itemId>:<index>`. */
   const filedFollowUps = new Map<string, GitHubIssueRef>();
   /** Held follow-ups dismissed from the scout's list, by `<itemId>:<index>`. */
@@ -227,8 +239,13 @@ export function mockFactoryApi(world: MockWorld): FactoryApi {
       p?.factoryLimits ?? defaultFactoryLimits,
     );
     const toWork = (w: FixtureWorkItem) => work(w, f.limits);
-    // Spec approval is on where a spec waits for it.
-    const tuning = FactoryTuning.parse({ specApproval: f.inProgress.some((w) => w.specApproval) });
+    // Spec approval is on where a spec waits for it; the demo plans features for your approval.
+    const tuning =
+      tunings.get(projectId) ??
+      FactoryTuning.parse({
+        specApproval: f.inProgress.some((w) => w.specApproval),
+        ...(projectId === SPLIT_DEMO.projectId ? DEMO_SPLIT_TUNING : {}),
+      });
     const s = FactoryStatus.parse({
       ...f,
       experimental: isFactoryMode(f.mode),
@@ -298,9 +315,27 @@ export function mockFactoryApi(world: MockWorld): FactoryApi {
       lastDigest: null,
       lastTickAt: now(),
     });
-    world.factory.set(projectId, s);
-    return s;
+    const withSplits = withSplitDemo(s, carried.get(projectId));
+    carried.delete(projectId);
+    world.factory.set(projectId, withSplits);
+    return withSplits;
   };
+  /** Change the cached status later, and tell open pages the way the server does. */
+  const updateLater = (projectId: string, itemId: string, delayMs: number) => {
+    return (fn: (s: FactoryStatus) => FactoryStatus) =>
+      setTimeout(() => {
+        world.factory.set(projectId, fn(status(projectId)));
+        world.emitDomain({
+          type: "factory.item.updated",
+          sessionId: null,
+          payload: { item: item(projectId, itemId) },
+        });
+      }, delayMs);
+  };
+  // Silently: an open item page still shows the earlier revision.
+  replanSplitLater((fn) =>
+    world.factory.set(SPLIT_DEMO.projectId, fn(status(SPLIT_DEMO.projectId))),
+  );
   const find = (projectId: string, itemId: string): FactoryWorkItem => {
     const s = status(projectId);
     const w = [...s.backlog, ...s.inProgress, ...s.recent, ...s.ignored].find(
@@ -317,10 +352,11 @@ export function mockFactoryApi(world: MockWorld): FactoryApi {
     const spec = specState
       ? (specs.get(itemId) ?? pendingSpec(asked ?? w.stepSince ?? now()))
       : null;
+    const child = childDetails(s, { ...w, cost: null, specApproval: specState });
     return {
       ...w,
       projectId,
-      summary: `Work item "${w.title}" from the ${w.source}.`,
+      summary: child?.summary ?? `Work item "${w.title}" from the ${w.source}.`,
       area: null,
       classification: w.type
         ? { type: w.type, confidence: "high", rationale: "From its label", by: "label", at: now() }
@@ -336,9 +372,9 @@ export function mockFactoryApi(world: MockWorld): FactoryApi {
       specApproval: spec,
       acceptanceCriteria: spec
         ? DEMO_CRITERIA
-        : ["Behaviour covered by tests", "No visual regressions"],
+        : (child?.acceptanceCriteria ?? ["Behaviour covered by tests", "No visual regressions"]),
       builderSessionId: w.sessionId,
-      builderProvider: "claude",
+      builderProvider: w.builderRouting?.provider ?? "claude",
       reviewerSessionId: null,
       reviewerProvider: "codex",
       reviewerNote: null,
@@ -414,6 +450,15 @@ export function mockFactoryApi(world: MockWorld): FactoryApi {
       if (!p) throw new Error(`No project ${projectId}`);
       const limits = FactoryLimits.parse(req.limits ?? p.factoryLimits);
       const mode = AutonomyMode.parse(req.mode);
+      // Tuning is a patch: what it leaves out keeps its saved value, as on the server.
+      const before = world.factory.get(projectId) ?? status(projectId);
+      if (req.tuning) {
+        const patch = Object.fromEntries(
+          Object.entries(req.tuning).filter(([, v]) => v !== undefined),
+        );
+        tunings.set(projectId, FactoryTuning.parse({ ...before.tuning, ...patch }));
+      }
+      carried.set(projectId, before);
       world.emitDomain({
         type: "project.updated",
         sessionId: null,
@@ -585,6 +630,11 @@ export function mockFactoryApi(world: MockWorld): FactoryApi {
           },
         });
       }
+      return delay(item(id, itemId));
+    },
+    async decideSplit(id, itemId, req) {
+      const next = decideMockSplit(status(id), itemId, req, updateLater(id, itemId, 2_500));
+      world.factory.set(id, next);
       return delay(item(id, itemId));
     },
     forgetLesson: async (id, lessonId) => {

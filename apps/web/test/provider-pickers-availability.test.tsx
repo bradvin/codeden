@@ -126,7 +126,8 @@ describe("factory builder and reviewer providers and availability (#255)", () =>
     expect(within(reviewer).getByRole("option", { name: "OpenCode" })).toBeTruthy();
 
     fireEvent.change(reviewer, { target: { value: "codex" } });
-    expect(screen.getByText(/codex login/)).toBeTruthy();
+    // The demo's Codex builder rule says so too; this is the reviewer's own hint.
+    expect(within(screen.getByTestId("agents-tuning")).getByText(/codex login/)).toBeTruthy();
     // It says what happens until Codex can run: the fallback chosen below.
     expect(
       screen.getByText(/Until it can run, reviews run on the builder's provider/),

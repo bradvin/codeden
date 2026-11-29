@@ -31,9 +31,11 @@ import {
   TYPE_LABEL,
 } from "@/components/factory/meta";
 import { SpecApprovalCard } from "@/components/factory/spec-approval";
+import { BuilderRoutingNote, SplitCard, SplitChildCard } from "@/components/factory/split-card";
 import { SpotCheckSection } from "@/components/factory/spot-check-section";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useFactoryItem } from "@/lib/factory";
+import { isSplitParent, SPLIT_STATE_LABEL, splitParentStage } from "@/lib/factory-split";
 import { ago } from "@/lib/format";
 import { platform } from "@/lib/platform";
 import { useProject } from "@/lib/queries";
@@ -129,9 +131,12 @@ export function FactoryItemPage({ projectId, itemId }: { projectId: string; item
   if (!data || !project) return <Skeleton className="m-6 h-64 rounded-xl" />;
   const { item, cost } = data;
   const cap = capText(cost);
-  const stage = STAGE_LABEL[item.stage];
   const step = pipelineStep(item);
   const met = new Map(item.review?.criteria.map((c) => [c.criterion, c]) ?? []);
+  // A split parent tracks its children: no builder, pull request or merge checks of its own.
+  const splitParent = isSplitParent(item);
+  // Nor does it queue for an agent: its header says where the split is instead.
+  const stage = splitParent && item.split ? splitParentStage(item.split) : STAGE_LABEL[item.stage];
 
   return (
     <>
@@ -154,7 +159,10 @@ export function FactoryItemPage({ projectId, itemId }: { projectId: string; item
             <StatusDot tone={stage.tone} /> {stage.label}
             {item.type && (
               <span className="text-muted-foreground">
-                · {TYPE_LABEL[item.type]} pipeline · {stepLabel(step, item.type)}
+                · {TYPE_LABEL[item.type]} pipeline ·{" "}
+                {splitParent && item.split
+                  ? SPLIT_STATE_LABEL[item.split.state]
+                  : stepLabel(step, item.type)}
               </span>
             )}
           </span>
@@ -184,6 +192,9 @@ export function FactoryItemPage({ projectId, itemId }: { projectId: string; item
                 {item.summary || item.title}
               </p>
             </section>
+            {/* A proposed split is decided before anything is built, so it comes first. */}
+            <SplitCard item={item} projectId={projectId} />
+            <SplitChildCard item={item} projectId={projectId} />
             <InvestigationCard item={item} />
             {item.acceptanceCriteria.length > 0 && (
               <section>
@@ -216,7 +227,7 @@ export function FactoryItemPage({ projectId, itemId }: { projectId: string; item
             )}
             {/* After the spec and its criteria, so you read what you approve before deciding. */}
             <SpecApprovalCard item={item} projectId={projectId} />
-            {item.stage !== "ignored" && (
+            {item.stage !== "ignored" && !splitParent && (
               <section>
                 <SectionLabel className="mb-2">
                   Merge checks · {item.checks.filter((c) => c.state === "pass").length} passed
@@ -284,25 +295,36 @@ export function FactoryItemPage({ projectId, itemId }: { projectId: string; item
                 "—"
               )}
             </Fact>
-            <Fact label="Pull request">
-              {item.pr ? (
-                <button
-                  type="button"
-                  className="inline-flex items-center gap-1 text-primary hover:underline"
-                  onClick={() => item.pr && platform.openExternal(item.pr.url)}
-                >
-                  <GitPullRequest className="size-3" />#{item.pr.number} · {item.pr.state}
-                </button>
-              ) : (
-                "—"
-              )}
-            </Fact>
-            <Fact label="Builder">
-              <SessionLink id={item.builderSessionId} label={item.builderProvider ?? "session"} />
-            </Fact>
-            <Fact label="Reviewer">
-              <SessionLink id={item.reviewerSessionId} label={item.reviewerProvider ?? "session"} />
-            </Fact>
+            {!splitParent && (
+              <>
+                <Fact label="Pull request">
+                  {item.pr ? (
+                    <button
+                      type="button"
+                      className="inline-flex items-center gap-1 text-primary hover:underline"
+                      onClick={() => item.pr && platform.openExternal(item.pr.url)}
+                    >
+                      <GitPullRequest className="size-3" />#{item.pr.number} · {item.pr.state}
+                    </button>
+                  ) : (
+                    "—"
+                  )}
+                </Fact>
+                <Fact label="Builder">
+                  <SessionLink
+                    id={item.builderSessionId}
+                    label={item.builderProvider ?? "session"}
+                  />
+                </Fact>
+                <BuilderRoutingNote routing={item.builderRouting} />
+                <Fact label="Reviewer">
+                  <SessionLink
+                    id={item.reviewerSessionId}
+                    label={item.reviewerProvider ?? "session"}
+                  />
+                </Fact>
+              </>
+            )}
             <EarlierSessions item={item} />
             <Fact label="Revise rounds">{item.attempts}</Fact>
             <Fact label="Cost">

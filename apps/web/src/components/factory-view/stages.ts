@@ -8,6 +8,7 @@ import {
   type SessionStatus,
 } from "@codeden/contracts";
 import { stepLabel } from "@/components/factory/meta";
+import { splitActivity, splitNeed, waitsOnOf } from "@/lib/factory-split";
 
 /**
  * The Factory view's pipeline (§10.1): every work item of `factory_status` placed on one stage
@@ -35,7 +36,7 @@ export const VIEW_STAGES = [
   {
     id: "reviewing",
     label: "Reviewing",
-    hint: "The independent reviewer, the merge checks and CI.",
+    hint: "The independent reviewer, the merge checks and CI. A merged split child stays here until the CI watch on the default branch finishes, and only then counts as merged.",
   },
   {
     id: "merge",
@@ -45,7 +46,7 @@ export const VIEW_STAGES = [
   {
     id: "merged",
     label: "Merged",
-    hint: "Merged today. Right after an automatic merge, CI on the default branch is watched.",
+    hint: "Merged today. Right after an automatic merge, CI on the default branch is watched; a split child waits in Reviewing until that watch finishes.",
   },
 ] as const;
 
@@ -59,6 +60,7 @@ export type ViewPlace = ViewStageId | "needs_you";
 
 /** What a card in the "Needs you" lane needs from a person, in words. */
 export interface ViewNeed {
+  /** The shared kinds (`factoryNeed`), a split decision on a feature's parent among them. */
   kind: FactoryNeedKind;
   label: string;
 }
@@ -112,6 +114,8 @@ export interface ViewCard {
   sessionId: string | null;
   /** What it needs from a person; set on the cards of the "Needs you" lane only. */
   need: ViewNeed | null;
+  /** A split child's prerequisites that haven't merged yet, by name ("#162"). */
+  waitsOn?: string[];
 }
 
 export interface ViewPipeline {
@@ -217,7 +221,9 @@ export function placeOf(
     case "verifying":
       return w.step === "merge" ? "merge" : "reviewing";
     case "watching":
-      return "merged";
+      // A split child counts as merged, and frees the siblings that wait for it, only once the CI
+      // watch on the default branch finishes (`merged`): until then it stays in progress.
+      return w.splitChild ? "reviewing" : "merged";
     case "merged":
       return sameLocalDay(w.mergedAt ?? w.updatedAt, now) ? "merged" : null;
     case "failed":
@@ -243,6 +249,8 @@ export function stateOf(
   if (w.stage === "failed") return "failed";
   // Its spec waits for a person's approval before it is built.
   if (w.stage === "building" && w.specApproval === "pending") return "person";
+  // Its proposed split, or failed plan, waits for a person's decision.
+  if (splitNeed(w)) return "person";
   // Done: nothing left for anyone to do.
   if (w.stage === "merged") return "waiting";
   if (pr?.state === "waiting_for_you") return "person";
@@ -257,6 +265,7 @@ function activityOf(
   w: FactoryWorkItem,
   pr: FactoryPrEntry | null,
   session: SessionInfo | undefined,
+  waitsOn: readonly string[] = [],
 ): string {
   const outcome = w.stage === "failed" || w.stage === "escalated" ? (w.reason ?? w.note) : null;
   return (
@@ -264,6 +273,7 @@ function activityOf(
     session?.progress ??
     pr?.note ??
     w.note ??
+    splitActivity(w, waitsOn) ??
     (w.stage === "watching" ? "Watching CI on the default branch" : null) ??
     (w.stage === "merged" ? "Merged" : stepLabel(w.step, w.type))
   );
@@ -286,7 +296,8 @@ export function viewPipeline(
   const needsYou: ViewCard[] = [];
   const seen = new Set<string>();
   // `viewRecent` holds the finished work the view needs beyond the capped `recent` list.
-  for (const w of [...f.backlog, ...f.inProgress, ...f.viewRecent, ...f.recent]) {
+  const all = [...f.backlog, ...f.inProgress, ...f.viewRecent, ...f.recent];
+  for (const w of all) {
     if (seen.has(w.id)) continue;
     seen.add(w.id);
     const pr = currentPr(w, f.pullRequests);
@@ -295,15 +306,17 @@ export function viewPipeline(
     const need = needOf(w, pr, session, now);
     const place = placeOf(w, pr, now, need);
     if (!place) continue;
+    const waitsOn = waitsOnOf(w, all);
     const card: ViewCard = {
       item: w,
       place,
       state: stateOf(w, pr, session),
       pr,
-      activity: activityOf(w, pr, session),
+      activity: activityOf(w, pr, session, waitsOn),
       since: w.stepSince ?? w.updatedAt,
       sessionId,
       need,
+      ...(waitsOn.length > 0 && { waitsOn }),
     };
     (place === "needs_you" ? needsYou : stages[place]).push(card);
   }
@@ -330,12 +343,12 @@ export function viewPipeline(
       Date.parse(b.item.mergedAt ?? b.item.updatedAt) -
       Date.parse(a.item.mergedAt ?? a.item.updatedAt),
   );
-  const all = [...Object.values(stages).flat(), ...needsYou];
+  const drawn = [...Object.values(stages).flat(), ...needsYou];
   return {
     stages,
     needsYou,
     needsPerson: needsYou.length,
-    failed: all.filter((c) => c.state === "failed" || c.item.stage === "failed").length,
+    failed: drawn.filter((c) => c.state === "failed" || c.item.stage === "failed").length,
   };
 }
 

@@ -12,6 +12,7 @@ import {
   FactoryScorecard,
   type FactorySetTypeRequest,
   type FactorySpecDecisionRequest,
+  type FactorySplitDecisionRequest,
   type FactorySpotCheckRequestInit,
   FactorySpotCheckResponse,
   FactoryStatus,
@@ -95,6 +96,17 @@ export interface FactoryApi {
     req: FactorySpecDecisionRequest,
   ): Promise<FactoryItem>;
   /**
+   * Decide on a feature's split (#649), carrying the plan's `revision` as shown: `approve` a
+   * proposed split (the factory files the child issues), `keep_whole` (it is built as one
+   * feature), or `retry` a plan that failed. 409 `split_changed` when the plan was revised since,
+   * `split_not_pending` when no matching decision waits, `issue_closed` when the issue closed.
+   */
+  decideSplit(
+    projectId: string,
+    itemId: string,
+    req: FactorySplitDecisionRequest,
+  ): Promise<FactoryItem>;
+  /**
    * Forget one of the lessons the factory's reviewers recorded: it leaves the briefs and is never
    * learned again. 404 `lesson_not_found`.
    */
@@ -161,6 +173,8 @@ export function httpFactoryApi(http: Fetcher): FactoryApi {
     dismiss: (id, itemId, req = {}) =>
       post(`${p(id)}/factory/items/${enc(itemId)}/dismiss`, req, item),
     decideSpec: (id, itemId, req) => post(`${p(id)}/factory/items/${enc(itemId)}/spec`, req, item),
+    decideSplit: (id, itemId, req) =>
+      post(`${p(id)}/factory/items/${enc(itemId)}/split`, req, item),
     forgetLesson: (id, lessonId) =>
       call(
         "DELETE",

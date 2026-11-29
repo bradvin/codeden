@@ -9,6 +9,8 @@ import { type AgentsDraft, AgentsTuning } from "./agents-tuning";
 import { BudgetFields } from "./budget-fields";
 import { WIP_HELP } from "./meta";
 import { type ScoutDraft, ScoutTuning } from "./scout-tuning";
+import { BuilderRulesTuning, SplitTuning } from "./split-tuning";
+import { type SplitDraft, splitDraft } from "./split-tuning-checks";
 import { SpotCheckField } from "./spot-check-tuning";
 
 /**
@@ -17,6 +19,7 @@ import { SpotCheckField } from "./spot-check-tuning";
  */
 export type TuningDraft = AgentsDraft &
   ScoutDraft &
+  SplitDraft &
   Pick<
     FactoryTuning,
     | "requireCi"
@@ -57,6 +60,7 @@ export function tuningDraft(t: FactoryTuning): TuningDraft {
     reviewerProvider: t.reviewerProvider,
     reviewerModel: t.reviewerModel,
     reviewerFallback: t.reviewerFallback,
+    ...splitDraft(t),
   };
 }
 
@@ -411,6 +415,16 @@ export function LimitsEditor({
             />
           </Field>
         </div>
+      )}
+      {tuning && onTuningChange && (
+        <SplitTuning
+          value={tuning}
+          dark={dark}
+          onChange={(d) => onTuningChange({ ...tuning, ...d })}
+        />
+      )}
+      {tuning && onTuningChange && (
+        <BuilderRulesTuning value={tuning} onChange={(d) => onTuningChange({ ...tuning, ...d })} />
       )}
       {tuning && onTuningChange && (
         <AgentsTuning value={tuning} onChange={(a) => onTuningChange({ ...tuning, ...a })} />
