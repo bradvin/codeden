@@ -1,3 +1,4 @@
+import { FACTORY_HOLD_LABEL, type FactorySplit } from "@codeden/contracts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { needsYouItems } from "../src/services/factory/digest";
 import { createFactoryEnv, type FactoryEnv } from "./support/factory-env";
@@ -38,6 +39,43 @@ async function stoppedWithoutPr(title: string) {
 const viewRecent = async () =>
   (await env.factory.status(env.project.id)).viewRecent.map((w) => w.id);
 const waiting = () => needsYouItems(env.factory.ctx, env.project.id).map((n) => n.item.id);
+
+it("lists split plans that need a decision in the daily digest", async () => {
+  await enable();
+  const projectId = env.project.id;
+  const plan = (title: string, state: FactorySplit["state"], labels: string[] = []) => {
+    const issue = env.gh.openIssue({ projectId, title, labels, author: "codeden" });
+    const queued = backlogItem(title, issue.number);
+    return env.factory.data.updateItem(queued.id, (i) => ({
+      ...i,
+      split: { state, reason: "Feature scope", revision: "plan-1", children: [] },
+    }));
+  };
+  const proposed = plan("Add saved searches", "pending");
+  const failedPlan = plan("Export saved searches", "failed");
+  plan("Tag saved searches", "approved");
+  plan("Clear saved searches", "pending", [FACTORY_HOLD_LABEL]);
+
+  const status = await env.factory.status(projectId);
+  expect(status.backlog).toHaveLength(3);
+  const digest = await env.factory.digestNow(projectId);
+  expect(digest.waiting).toHaveLength(2);
+  expect(digest.waiting).toEqual(
+    expect.arrayContaining([
+      {
+        itemId: proposed.id,
+        inboxItemId: null,
+        title: "Add saved searches: Review the proposed split",
+      },
+      {
+        itemId: failedPlan.id,
+        inboxItemId: null,
+        title: "Export saved searches: Feature planning failed: retry or keep it whole",
+      },
+    ]),
+  );
+  expect(digest.text).toContain("Waiting on you (2)");
+});
 
 describe("closed issues settle their failed items (#265)", () => {
   it("moves a failed item out of needs you once its issue is closed", async () => {

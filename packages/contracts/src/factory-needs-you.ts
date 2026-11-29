@@ -1,6 +1,7 @@
 import { z } from "zod";
-import type { FactoryItemStage } from "./factory-api";
+import type { FactoryItemStage } from "./factory";
 import type { FactoryFailureKind } from "./factory-prs";
+import type { FactorySplit } from "./factory-split";
 
 /**
  * "Needs you" (§10.1): the one definition of factory work that waits on a person. The Factory
@@ -16,7 +17,9 @@ import type { FactoryFailureKind } from "./factory-prs";
  * - `retry_or_dismiss`: it stopped without a pull request;
  * - `answer`: its agent asked a question or for an approval;
  * - `approve_spec`: its feature spec waits for a person to approve it or ask for changes
- *   (`FactoryTuning.specApproval`).
+ *   (`FactoryTuning.specApproval`)
+ * - `review_split`: decide whether to approve a queued feature's split
+ * - `retry_split`: retry failed planning or keep the feature whole.
  */
 export const FactoryNeedKind = z.enum([
   "merge",
@@ -24,6 +27,8 @@ export const FactoryNeedKind = z.enum([
   "retry_or_dismiss",
   "answer",
   "approve_spec",
+  "review_split",
+  "retry_split",
 ]);
 export type FactoryNeedKind = z.infer<typeof FactoryNeedKind>;
 
@@ -38,6 +43,8 @@ export interface FactoryNeedItem {
   updatedAt: string;
   /** Revise rounds so far. */
   attempts: number;
+  /** Planning may wait for a decision while a feature is queued. */
+  split?: Pick<FactorySplit, "state"> | null;
 }
 
 /** What is known around the item. */
@@ -80,6 +87,10 @@ export function factoryNeed(
   if (ctx.agentWaiting) return "answer";
   if (ctx.specPending) return "approve_spec";
   if (ctx.prWaitsForYou) return "merge";
+  if (item.stage === "backlog") {
+    if (item.split?.state === "pending") return "review_split";
+    if (item.split?.state === "failed") return "retry_split";
+  }
   return null;
 }
 
@@ -102,5 +113,9 @@ export function factoryNeedLabel(
       return "Answer the agent's question";
     case "approve_spec":
       return "Approve the spec";
+    case "review_split":
+      return "Review the proposed split";
+    case "retry_split":
+      return "Feature planning failed: retry or keep it whole";
   }
 }
