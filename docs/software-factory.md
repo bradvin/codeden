@@ -41,6 +41,16 @@ Issue ─► Identify type ┼─ Feature:  Analyze ───► Implement ─�
 
 Every pull request carries its **test results** (a `## Test results` section in the description, or the raw output attached with `attach_evidence`) and, when UI files changed, **screenshots**. Both are merge checks.
 
+### Split features and choose builders by label
+
+A project keeps its features whole by default. In Factory Tuning, you can ask to review proposed splits or let the factory split features automatically. Describe when a split is worthwhile for your project. For example, “Split UI and API changes when each has its own acceptance criteria” lets a small form change that uses an existing API stay together.
+
+For a split feature, the parent tracks the children. Each child issue describes its scope, acceptance criteria and prerequisites. Independent children can start as slots become available. A child that needs another child's changes waits for that work to merge and for the factory to finish watching CI on the default branch. On the board, a merged child stays in Reviewing while that CI runs, and moves to Merged once it passes. In approval mode, review the proposed children on the parent work item and choose whether to create them or keep the feature whole. If the planner cannot produce a valid plan, the same page lets you retry or keep the feature whole. The parent issue closes once the factory marks every child as merged.
+
+Use label criteria when you want the factory to label children for you. For example, apply `ui` when the child's primary deliverable changes what people see or how they interact with the product. For a saved-search feature, that criterion fits the picker. The storage and API child can use the project's ordinary builder.
+
+Builder rules work with manually applied labels too. Put the highest-priority rule first. When a builder starts, the factory reads the issue's current labels, so you can correct them on GitHub while the issue is queued. The first matching rule selects the provider and model. If the preferred provider or model is unavailable, or no rule matches, the usual builder selection applies. Open the work item to see the reason for the choice.
+
 ### Lessons: the factory learns from its reviews
 
 Without lessons, the same findings come back on item after item: a missing changelog note, tests in the wrong folder, a convention from `AGENTS.md` overlooked. Each costs a revise round. Reviewers can now record what they learn with their verdict, so the next agents know it from the start:
