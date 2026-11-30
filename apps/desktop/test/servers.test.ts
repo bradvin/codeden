@@ -326,6 +326,8 @@ describe("Servers menu", () => {
       checkForUpdates: noop,
       openDocs: noop,
       openLogs: noop,
+      exportDiagnostics: noop,
+      retryLoading: noop,
       quit: noop,
       zoom: noop,
       servers: { list: servers, open: noop, add: noop, manage: noop },
